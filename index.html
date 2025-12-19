@@ -1,0 +1,549 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { LineChart, Line, BarChart, Bar, ScatterChart, Scatter, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, Area, AreaChart } from 'recharts';
+import { TrendingUp, TrendingDown, DollarSign, Activity, AlertCircle, BarChart3, Newspaper, Users, FileText } from 'lucide-react';
+
+const BACKEND_URL = 'https://your-render-app.onrender.com'; // Replace with your Render URL
+
+export default function StockAnalysisPlatform() {
+  const [tickers, setTickers] = useState('RELIANCE, TCS, INFY, HDFCBANK');
+  const [loading, setLoading] = useState(false);
+  const [results, setResults] = useState([]);
+  const [selectedStock, setSelectedStock] = useState(null);
+  const [detailModal, setDetailModal] = useState(false);
+  const [newsData, setNewsData] = useState(null);
+  const [priceUpdates, setPriceUpdates] = useState({});
+  const [wsConnected, setWsConnected] = useState(false);
+  const [sortConfig, setSortConfig] = useState({ key: 'score', direction: 'desc' });
+  const [filters, setFilters] = useState({ minScore: 0, hasPatterns: false, sector: 'All' });
+  const wsRef = useRef(null);
+
+  // WebSocket for live price updates
+  useEffect(() => {
+    if (results.length > 0) {
+      connectWebSocket();
+    }
+    return () => {
+      if (wsRef.current) {
+        wsRef.current.close();
+      }
+    };
+  }, [results]);
+
+  const connectWebSocket = () => {
+    const ws = new WebSocket(`${BACKEND_URL.replace('https', 'wss')}/ws/prices`);
+    
+    ws.onopen = () => {
+      setWsConnected(true);
+      const tickerList = results.map(r => r.ticker);
+      ws.send(JSON.stringify({ type: 'subscribe', tickers: tickerList }));
+    };
+
+    ws.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+      if (data.type === 'price_update') {
+        setPriceUpdates(prev => {
+          const updates = { ...prev };
+          data.data.forEach(item => {
+            updates[item.ticker] = item;
+          });
+          return updates;
+        });
+      }
+    };
+
+    ws.onerror = () => setWsConnected(false);
+    ws.onclose = () => {
+      setWsConnected(false);
+      setTimeout(connectWebSocket, 5000);
+    };
+
+    wsRef.current = ws;
+  };
+
+  const analyzeStocks = async () => {
+    setLoading(true);
+    const tickerList = tickers.split(',').map(t => t.trim().toUpperCase()).filter(t => t);
+    
+    try {
+      const response = await fetch(`${BACKEND_URL}/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tickers: tickerList })
+      });
+      
+      const data = await response.json();
+      setResults(data.results || []);
+    } catch (error) {
+      console.error('Analysis failed:', error);
+      alert('Failed to analyze stocks. Please check backend connection.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openDetailModal = async (stock) => {
+    setSelectedStock(stock);
+    setDetailModal(true);
+    
+    try {
+      const response = await fetch(`${BACKEND_URL}/news/${stock.ticker}`);
+      const data = await response.json();
+      setNewsData(data);
+    } catch (error) {
+      console.error('Failed to fetch news:', error);
+    }
+  };
+
+  const sortData = (key) => {
+    let direction = 'asc';
+    if (sortConfig.key === key && sortConfig.direction === 'asc') {
+      direction = 'desc';
+    }
+    setSortConfig({ key, direction });
+  };
+
+  const getSortedAndFilteredData = () => {
+    let filtered = [...results];
+    
+    if (filters.minScore > 0) {
+      filtered = filtered.filter(r => r.score >= filters.minScore);
+    }
+    if (filters.hasPatterns) {
+      filtered = filtered.filter(r => r.pattern_count > 0);
+    }
+    if (filters.sector !== 'All') {
+      filtered = filtered.filter(r => r.sector === filters.sector);
+    }
+
+    filtered.sort((a, b) => {
+      const aVal = a[sortConfig.key];
+      const bVal = b[sortConfig.key];
+      if (sortConfig.direction === 'asc') {
+        return aVal > bVal ? 1 : -1;
+      }
+      return aVal < bVal ? 1 : -1;
+    });
+
+    return filtered;
+  };
+
+  const exportToCSV = () => {
+    const headers = ['Ticker', 'Price', 'Change%', 'Score', 'RSI', 'MACD', 'Volume', 'Patterns', 'Beta', 'Sharpe', 'Alpha'];
+    const rows = results.map(r => [
+      r.ticker,
+      r.price,
+      r.change,
+      r.score,
+      r.rsi,
+      r.macd > 0 ? 'Bull' : 'Bear',
+      r.vol,
+      r.patterns?.join(', ') || 'None',
+      r.beta,
+      r.sharpe,
+      r.alpha
+    ]);
+    
+    const csv = [headers, ...rows].map(row => row.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `stock_analysis_${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+  };
+
+  const getPriceDisplay = (ticker, basePrice, baseChange) => {
+    const update = priceUpdates[ticker];
+    if (update) {
+      return {
+        price: update.price,
+        change: update.change,
+        isLive: true
+      };
+    }
+    return { price: basePrice, change: baseChange, isLive: false };
+  };
+
+  const sectors = ['All', ...new Set(results.map(r => r.sector))];
+  const filteredData = getSortedAndFilteredData();
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-900 to-slate-900 text-white p-6">
+      {/* Header */}
+      <div className="max-w-7xl mx-auto">
+        <div className="text-center mb-8">
+          <h1 className="text-4xl font-bold bg-gradient-to-r from-blue-400 to-cyan-400 bg-clip-text text-transparent mb-2">
+            📊 Stock Analysis Platform
+          </h1>
+          <p className="text-slate-400">Multi-Ticker Scanner • Real-Time Updates • Comprehensive Analysis</p>
+          {wsConnected && (
+            <div className="mt-2 inline-flex items-center gap-2 bg-green-500/20 text-green-400 px-3 py-1 rounded-full text-sm">
+              <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
+              Live Updates Active
+            </div>
+          )}
+        </div>
+
+        {/* Input Section */}
+        <div className="bg-slate-800/50 backdrop-blur rounded-xl p-6 mb-6 border border-slate-700">
+          <label className="block text-sm font-medium mb-2">Enter Tickers (comma-separated):</label>
+          <textarea
+            value={tickers}
+            onChange={(e) => setTickers(e.target.value)}
+            className="w-full bg-slate-700 rounded-lg px-4 py-3 text-white placeholder-slate-400 focus:ring-2 focus:ring-blue-500 outline-none mb-4"
+            rows="3"
+            placeholder="RELIANCE, TCS, INFY, HDFCBANK, ICICIBANK..."
+          />
+          
+          <div className="flex gap-4">
+            <button
+              onClick={analyzeStocks}
+              disabled={loading}
+              className="flex-1 bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-700 hover:to-cyan-700 disabled:opacity-50 rounded-lg px-6 py-3 font-semibold transition-all transform hover:scale-105"
+            >
+              {loading ? '🔄 Analyzing...' : '🚀 Analyze Stocks'}
+            </button>
+            
+            {results.length > 0 && (
+              <>
+                <button
+                  onClick={exportToCSV}
+                  className="bg-slate-700 hover:bg-slate-600 rounded-lg px-6 py-3 font-semibold transition-all"
+                >
+                  📥 Export CSV
+                </button>
+                <button
+                  onClick={() => setResults([])}
+                  className="bg-red-600 hover:bg-red-700 rounded-lg px-6 py-3 font-semibold transition-all"
+                >
+                  🔄 Clear
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Results Section */}
+        {results.length > 0 && (
+          <>
+            {/* Stats Cards */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+              <div className="bg-slate-800/50 backdrop-blur rounded-xl p-4 border border-slate-700">
+                <div className="text-slate-400 text-sm mb-1">Total Stocks</div>
+                <div className="text-2xl font-bold">{results.length}</div>
+              </div>
+              <div className="bg-green-500/20 backdrop-blur rounded-xl p-4 border border-green-500/30">
+                <div className="text-green-400 text-sm mb-1">Excellent (≥85)</div>
+                <div className="text-2xl font-bold">{results.filter(r => r.score >= 85).length}</div>
+              </div>
+              <div className="bg-blue-500/20 backdrop-blur rounded-xl p-4 border border-blue-500/30">
+                <div className="text-blue-400 text-sm mb-1">With Patterns</div>
+                <div className="text-2xl font-bold">{results.filter(r => r.pattern_count > 0).length}</div>
+              </div>
+              <div className="bg-purple-500/20 backdrop-blur rounded-xl p-4 border border-purple-500/30">
+                <div className="text-purple-400 text-sm mb-1">Avg Score</div>
+                <div className="text-2xl font-bold">{(results.reduce((sum, r) => sum + r.score, 0) / results.length).toFixed(0)}</div>
+              </div>
+            </div>
+
+            {/* Filters */}
+            <div className="bg-slate-800/50 backdrop-blur rounded-xl p-4 mb-6 border border-slate-700">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-sm mb-2">Min Score</label>
+                  <input
+                    type="number"
+                    value={filters.minScore}
+                    onChange={(e) => setFilters({...filters, minScore: parseInt(e.target.value) || 0})}
+                    className="w-full bg-slate-700 rounded px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm mb-2">Sector</label>
+                  <select
+                    value={filters.sector}
+                    onChange={(e) => setFilters({...filters, sector: e.target.value})}
+                    className="w-full bg-slate-700 rounded px-3 py-2 outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {sectors.map(s => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={filters.hasPatterns}
+                      onChange={(e) => setFilters({...filters, hasPatterns: e.target.checked})}
+                      className="w-5 h-5"
+                    />
+                    <span>Has Patterns</span>
+                  </label>
+                </div>
+                <div className="flex items-end">
+                  <div className="text-sm text-slate-400">
+                    Showing {filteredData.length} of {results.length} stocks
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Results Table */}
+            <div className="bg-slate-800/50 backdrop-blur rounded-xl border border-slate-700 overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead className="bg-slate-700/50">
+                    <tr>
+                      {['Ticker', 'Price', 'Change%', 'Score', 'RSI', 'MACD', 'Vol', 'Patterns', 'Beta', 'Sharpe', 'Alpha', 'Sector'].map(header => (
+                        <th
+                          key={header}
+                          onClick={() => sortData(header.toLowerCase().replace('%', '').replace(' ', '_'))}
+                          className="px-4 py-3 text-left text-sm font-semibold cursor-pointer hover:bg-slate-600/50 transition-colors"
+                        >
+                          {header} {sortConfig.key === header.toLowerCase().replace('%', '').replace(' ', '_') && (sortConfig.direction === 'asc' ? '↑' : '↓')}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-700">
+                    {filteredData.map((stock, idx) => {
+                      const priceData = getPriceDisplay(stock.ticker, stock.price, stock.change);
+                      return (
+                        <tr
+                          key={idx}
+                          onClick={() => openDetailModal(stock)}
+                          className={`hover:bg-slate-700/50 cursor-pointer transition-colors ${
+                            stock.score >= 85 ? 'bg-green-500/5' : stock.score >= 70 ? 'bg-blue-500/5' : ''
+                          }`}
+                        >
+                          <td className="px-4 py-3 font-semibold">{stock.ticker}</td>
+                          <td className="px-4 py-3">
+                            ₹{priceData.price.toFixed(2)}
+                            {priceData.isLive && <span className="ml-1 text-xs text-green-400">●</span>}
+                          </td>
+                          <td className={`px-4 py-3 font-semibold ${priceData.change >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                            {priceData.change >= 0 ? '+' : ''}{priceData.change.toFixed(2)}%
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className={`px-2 py-1 rounded text-sm font-semibold ${
+                              stock.score >= 85 ? 'bg-green-500/20 text-green-400' :
+                              stock.score >= 70 ? 'bg-blue-500/20 text-blue-400' :
+                              stock.score >= 55 ? 'bg-yellow-500/20 text-yellow-400' :
+                              'bg-red-500/20 text-red-400'
+                            }`}>
+                              {stock.score}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">{stock.rsi?.toFixed(1)}</td>
+                          <td className="px-4 py-3">
+                            <span className={stock.macd > 0 ? 'text-green-400' : 'text-red-400'}>
+                              {stock.macd > 0 ? '🟢 Bull' : '🔴 Bear'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">{stock.vol?.toFixed(1)}x</td>
+                          <td className="px-4 py-3 text-xs">
+                            {stock.patterns?.slice(0, 2).join(', ') || 'None'}
+                            {stock.pattern_count > 2 && ` +${stock.pattern_count - 2}`}
+                          </td>
+                          <td className="px-4 py-3">{stock.beta?.toFixed(2)}</td>
+                          <td className="px-4 py-3">{stock.sharpe?.toFixed(2)}</td>
+                          <td className="px-4 py-3">{stock.alpha?.toFixed(2)}%</td>
+                          <td className="px-4 py-3 text-xs">{stock.sector}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Detail Modal */}
+        {detailModal && selectedStock && (
+          <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50 overflow-y-auto">
+            <div className="bg-slate-800 rounded-xl max-w-6xl w-full max-h-[90vh] overflow-y-auto">
+              <div className="sticky top-0 bg-slate-800 border-b border-slate-700 p-6 flex justify-between items-center">
+                <div>
+                  <h2 className="text-2xl font-bold">{selectedStock.ticker}</h2>
+                  <p className="text-slate-400">Detailed Analysis & News</p>
+                </div>
+                <button
+                  onClick={() => setDetailModal(false)}
+                  className="text-slate-400 hover:text-white text-2xl"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="p-6">
+                {/* Tabs */}
+                <div className="flex gap-2 mb-6 overflow-x-auto">
+                  {['Charts', 'Metrics', 'News', 'Patterns'].map(tab => (
+                    <button
+                      key={tab}
+                      className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg whitespace-nowrap transition-colors"
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
+
+                {/* News Section */}
+                {newsData && (
+                  <div className="space-y-6">
+                    {/* FII/DII */}
+                    <div className="bg-slate-700/50 rounded-lg p-4">
+                      <h3 className="text-xl font-bold mb-4 flex items-center gap-2">
+                        <Users className="w-5 h-5" />
+                        FII/DII Activity (Last 5 Days)
+                      </h3>
+                      {newsData.fii_dii ? (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-sm">
+                            <thead>
+                              <tr className="border-b border-slate-600">
+                                <th className="text-left py-2">Date</th>
+                                <th className="text-right py-2">FII</th>
+                                <th className="text-right py-2">DII</th>
+                                <th className="text-right py-2">Net</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {newsData.fii_dii.map((item, idx) => (
+                                <tr key={idx} className="border-b border-slate-700">
+                                  <td className="py-2">{item.date}</td>
+                                  <td className={`text-right ${item.fii >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                    ₹{Math.abs(item.fii).toFixed(0)}Cr
+                                  </td>
+                                  <td className={`text-right ${item.dii >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                    ₹{Math.abs(item.dii).toFixed(0)}Cr
+                                  </td>
+                                  <td className={`text-right font-semibold ${item.net >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                    {item.net >= 0 ? '+' : ''}₹{item.net.toFixed(0)}Cr
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <p className="text-slate-400">No FII/DII data available</p>
+                      )}
+                    </div>
+
+                    {/* Corporate Actions */}
+                    <div className="bg-slate-700/50 rounded-lg p-4">
+                      <h3 className="text-xl font-bold mb-4 flex items-center gap-2">
+                        <FileText className="w-5 h-5" />
+                        Corporate Actions & Announcements
+                      </h3>
+                      {newsData.corporate_actions?.length > 0 ? (
+                        <div className="space-y-2">
+                          {newsData.corporate_actions.map((action, idx) => (
+                            <div key={idx} className="flex items-start gap-3 p-3 bg-slate-800/50 rounded">
+                              <div className="text-2xl">{action.type === 'buyback' ? '💰' : action.type === 'dividend' ? '💵' : '📢'}</div>
+                              <div>
+                                <div className="font-semibold">{action.title}</div>
+                                <div className="text-sm text-slate-400">{action.date}</div>
+                                <div className="text-sm mt-1">{action.description}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-slate-400">No recent corporate actions</p>
+                      )}
+                    </div>
+
+                    {/* Promoter Stake */}
+                    <div className="bg-slate-700/50 rounded-lg p-4">
+                      <h3 className="text-xl font-bold mb-4 flex items-center gap-2">
+                        <TrendingUp className="w-5 h-5" />
+                        Promoter Stake Changes
+                      </h3>
+                      {newsData.promoter_stake ? (
+                        <div>
+                          <div className="grid grid-cols-2 gap-4 mb-4">
+                            <div>
+                              <div className="text-sm text-slate-400">Current Promoter Stake</div>
+                              <div className="text-2xl font-bold">{newsData.promoter_stake.current}%</div>
+                            </div>
+                            <div>
+                              <div className="text-sm text-slate-400">Change (QoQ)</div>
+                              <div className={`text-2xl font-bold ${newsData.promoter_stake.change >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                {newsData.promoter_stake.change >= 0 ? '+' : ''}{newsData.promoter_stake.change}%
+                              </div>
+                            </div>
+                          </div>
+                          {newsData.promoter_stake.change > 0 && (
+                            <div className="bg-green-500/20 border border-green-500/30 rounded p-3 text-sm">
+                              ✅ Promoter stake increased - Positive signal showing confidence
+                            </div>
+                          )}
+                          {newsData.promoter_stake.change < 0 && (
+                            <div className="bg-red-500/20 border border-red-500/30 rounded p-3 text-sm">
+                              ⚠️ Promoter stake decreased - Monitor future trends
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-slate-400">Promoter stake data not available</p>
+                      )}
+                    </div>
+
+                    {/* Latest News */}
+                    <div className="bg-slate-700/50 rounded-lg p-4">
+                      <h3 className="text-xl font-bold mb-4 flex items-center gap-2">
+                        <Newspaper className="w-5 h-5" />
+                        Latest News Articles
+                      </h3>
+                      {newsData.news?.length > 0 ? (
+                        <div className="space-y-3">
+                          {newsData.news.map((article, idx) => (
+                            <div key={idx} className="border-b border-slate-700 pb-3 last:border-0">
+                              <a href={article.link} target="_blank" rel="noopener noreferrer" className="font-semibold hover:text-blue-400 transition-colors">
+                                {article.title}
+                              </a>
+                              <div className="text-sm text-slate-400 mt-1">
+                                📅 {article.date} | 📰 {article.publisher}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-slate-400">No recent news available</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Loading State */}
+        {loading && (
+          <div className="text-center py-12">
+            <div className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent"></div>
+            <p className="mt-4 text-slate-400">Analyzing stocks...</p>
+          </div>
+        )}
+
+        {/* Empty State */}
+        {!loading && results.length === 0 && (
+          <div className="text-center py-12 text-slate-400">
+            <BarChart3 className="w-16 h-16 mx-auto mb-4 opacity-50" />
+            <p className="text-lg">Enter stock tickers above and click "Analyze Stocks" to begin</p>
+            <p className="text-sm mt-2">Example: RELIANCE, TCS, INFY, HDFCBANK</p>
+          </div>
+        )}
+      </div>
+
+      {/* Footer */}
+      <div className="text-center mt-12 text-slate-500 text-sm">
+        <p>📊 Stock Analysis Platform | Real-time data & comprehensive analysis</p>
+        <p className="mt-1">⚠️ For educational purposes only. Not financial advice.</p>
+      </div>
+    </div>
+  );
+}
